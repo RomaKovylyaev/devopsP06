@@ -1,42 +1,59 @@
-# П06. Ansible Roles и Введение в CI (GitHub Actions)
+# П06. Ansible Roles и введение в CI (GitHub Actions)
 
-## Описание работы
-Практическая работа №6 (П07-1 и П07-2) по курсу DevOps:
-1. Создана Ansible-роль `nginx_vhosts` для развёртывания веб-сервера **Nginx** с несколькими виртуальными хостами (`etis.com`, `fizfak.ru`, `mehmat.ru`), заданными через переменную `sites` в `playbook.yml`.
-2. Для каждого сайта в цикле `loop` из Jinja2-шаблонов генерируются конфигурация `/etc/nginx/conf.d/site-{{ item }}.conf` (`site.conf.j2`) и индексная страница `/var/www/{{ item }}/index.html` (`index.html.j2`), при изменении конфигов вызывается handler `Restart nginx`.
-3. Настроены CI-пайплайны **GitHub Actions**:
-   * `.github/workflows/devops_course_pipeline.yml` — тестовый workflow (`uptime`, `pwd`, `whoami` на `ubuntu-latest`).
-   * `.github/workflows/lint.yml` — проверка кода роли и плейбука линтером `ansible/ansible-lint@main` на `ubuntu-24.04`.
-4. Плейбук и роль приведены к требованиям `ansible-lint` (profile `production`, `0 failures`, `0 warnings`) и проверены в GitHub Actions.
+Практическая работа №6 (П07-1 и П07-2) по курсу DevOps: вынесение конфигурации виртуальных хостов Nginx в переиспользуемую Ansible-роль (`nginx_vhosts`), параметризация через переменные и Jinja2-шаблоны, а также настройка CI-проверок в GitHub Actions.
 
-## Структура репозитория
-* `README.md` — описание работы и отчёт со скриншотами.
-* `inventory.ini` — инвентарь управляемого хоста (`192.168.56.16`).
-* `playbook.yml` — основной playbook с параметром `sites` и подключением роли `nginx_vhosts`.
-* `run_playbook.sh` — скрипт запуска плейбука с флагом `--diff`.
-* `roles/nginx_vhosts/` — структура роли (`tasks/main.yml`, `handlers/main.yml`, `templates/site.conf.j2`, `templates/index.html.j2`).
-* `.github/workflows/` — сценарии GitHub Actions (`devops_course_pipeline.yml`, `lint.yml`).
-* `screenshots/` — скриншоты работы роли, `ansible-lint`, проверки vhosts и прохождения GitHub Actions.
+## Часть 1 (П07-1). Ansible-роль `nginx_vhosts`
+
+### Структура роли и плейбук
+Роль размещена в каталоге `roles/nginx_vhosts/` и разделена на задачи (`tasks/main.yml`), обработчик перезапуска сервиса (`handlers/main.yml`) и шаблоны (`templates/site.conf.j2`, `templates/index.html.j2`). Целевой хост `192.168.56.16` описан в [inventory.ini](inventory.ini), а список виртуальных сайтов задан в [playbook.yml](playbook.yml) в секции `vars.sites` (`etis.com`, `fizfak.ru`, `mehmat.ru`).
+
+![Структура роли и содержимое playbook.yml](screenshots/01_role_tree_and_playbook.png)
+
+Внутри роли [tasks/main.yml](roles/nginx_vhosts/tasks/main.yml) устанавливает Nginx, в цикле `loop: "{{ sites }}"` формирует конфиги `/etc/nginx/conf.d/site-{{ item }}.conf` (с `notify: Restart nginx`), создаёт каталоги `/var/www/{{ item }}/` и раскладывает `index.html`:
+
+![Задачи, handler и шаблоны роли nginx_vhosts](screenshots/02_role_tasks_and_templates.png)
+
+### Проверка `ansible-lint`, запуск плейбука и идемпотентность
+Перед применением плейбука выполнена локальная проверка линтером `ansible-lint` (профиль `production`, `0 failures`, `0 warnings`):
+
+![Проверка ansible-lint на ВМ](screenshots/03_ansible_lint_local.png)
+
+Первый запуск скрипта `./run_playbook.sh` (`ansible-playbook ./playbook.yml -i ./inventory.ini --diff`) показал дифф для созданных конфигов и индексных страниц всех трёх сайтов и вызвал handler `Restart nginx` (`ok=5 changed=4`):
+
+![Выполнение плейбука с флагом --diff](screenshots/04_run_playbook_diff.png)
+
+Повторный запуск подтвердил идемпотентность (`changed=0`, сервис не перезапускался лишний раз), а на VM2 (`192.168.56.16`) присутствуют все три файла конфигурации в `/etc/nginx/conf.d/` и каталоги в `/var/www/`:
+
+![Проверка идемпотентности и файлов на VM2](screenshots/05_idempotency_and_vm2_files.png)
+
+### Проверка виртуальных хостов через `curl` и `/etc/hosts`
+Проверена отдача каждого виртуального хоста как с явным заголовком `Host`, так и по доменному имени после добавления `192.168.56.16 etis.com fizfak.ru mehmat.ru` в `/etc/hosts` на VM1:
+
+```bash
+curl -s http://192.168.56.16 -H 'Host: fizfak.ru'
+curl -s http://192.168.56.16 -H 'Host: mehmat.ru'
+curl -s http://192.168.56.16 -H 'Host: etis.com'
+curl -s http://fizfak.ru && curl -s http://mehmat.ru && curl -s http://etis.com
+```
+
+![Проверка виртуальных хостов через Host и /etc/hosts](screenshots/06_vhosts_curl_and_hosts.png)
 
 ---
 
-## Ход выполнения работы и результаты
+## Часть 2 (П07-2). CI-пайплайны в GitHub Actions
 
-### 1. Проверка `ansible-lint` и развёртывание роли `nginx_vhosts`
-Локальная проверка `ansible-lint` пройдена без ошибок (`0 failure(s), 0 warning(s)`), плейбук развернул виртуальные хосты на `192.168.56.16` и перезапустил Nginx:
+В каталоге `.github/workflows/` настроены два workflow:
+- [devops_course_pipeline.yml](.github/workflows/devops_course_pipeline.yml) (`Github Actions DevOps course`) — тестовый сценарий на `ubuntu-latest`, выводящий `uptime`, `pwd`, `whoami` на раннере GitHub.
+- [lint.yml](.github/workflows/lint.yml) (`ansible-lint`) — проверка роли и плейбука с помощью `ansible/ansible-lint@main` на `ubuntu-24.04`.
 
-![Проверка ansible-lint и выполнение роли](screenshots/01_ansible_lint_and_role.png)
+Оба workflow автоматически запускаются при `push` и успешно завершаются:
 
----
+![Список выполненных workflow в GitHub Actions](screenshots/07_github_actions_overview.png)
 
-### 2. Проверка виртуальных хостов через HTTP-заголовок `Host`
-Выполнена проверка доступности всех трёх сайтов (`etis.com`, `fizfak.ru`, `mehmat.ru`) через `curl` с заголовком `Host`:
+Лог выполнения тестового сценария `DevOps-Course-first-job` на раннере GitHub:
 
-![Проверка виртуальных хостов](screenshots/02_vhosts_curl_check.png)
+![Логи работы GitHub Actions runner](screenshots/08_github_actions_runner_log.png)
 
----
+Результат прохождения джобы `Ansible Lint`:
 
-### 3. Прохождение CI-пайплайнов в GitHub Actions
-После отправки кода в GitHub оба workflow (`Github Actions DevOps course` и `ansible-lint`) успешно выполнились на раннерах GitHub:
-
-![Успешный прогон GitHub Actions](screenshots/03_github_actions_ci.png)
+![Успешная проверка ansible-lint в GitHub Actions](screenshots/09_github_actions_lint_passed.png)
